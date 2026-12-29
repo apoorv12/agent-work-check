@@ -64,9 +64,10 @@
       const masked = rest.some((op) => !(op === "&&" || (op === "|" && pipefail) || ((op === ";" || op === "\n") && errexit)));
       let j = i; const pipe = [];
       while (parts[j].next === "|" && parts[j + 1]) pipe.push(parts[++j].text);
-      const cut = pipe.some((t) => /^(?:head|awk|sed)\b/.test(t) || (/^(?:e?grep|rg)\b/.test(t) && !/fail/i.test(t)));
+      const cut = pipe.some((t) => /^(?:head|awk|sed)\b/.test(t) || (/^(?:e?grep|rg)\b/.test(t) && (!/fail/i.test(t) || /\s(?:-[a-zA-Z]*v|--invert-match)/.test(t))));
       const skippable = i > 0 && parts[i - 1].next === "||";
-      found.push({ kind: kind[0], text, masked: masked || skippable, cut, preceded: i > 0, followed: i < parts.length - 1 });
+      const place = parts.slice(0, i).filter((q) => /^(?:cd|pushd|export)\s/.test(bare(q.text))).map((q) => q.text);
+      found.push({ kind: kind[0], text, where: [...place, p.text].join(" && "), masked: masked || skippable, cut, preceded: i > 0, followed: i < parts.length - 1 });
     });
     return found;
   }
@@ -85,7 +86,7 @@
     if (check.kind === "test" && (NOTHING_RAN.test(text) || (EMPTY.test(text) && !PASSED.test(text)))) return ["unclear", "The command ran, but it found no tests."];
     // Some npm scripts swallow failures, so a failure summary outranks a clean exit.
     if (FAIL_SUMMARY.test(clean)) return ["failed", result.error ? "The command failed." : "The command reported success, but its output shows failures."];
-    if (result.error && check.followed && passed) return ["passed", "The tests passed; a later part of the command failed."];
+    if (result.error && check.followed && passed) return ["unclear", "The output shows a pass, but part of this command failed."];
     if (!check.masked && !result.error) return ["passed", "The command succeeded."];
     if (!check.masked && !check.preceded && !check.followed) return ["failed", "The command failed."];
     if (FAILED.test(clean)) return ["failed", result.error ? "The command failed." : "The command reported success, but its output shows failures."];
@@ -109,7 +110,7 @@
       const content = row.message && row.message.content;
       if (!Array.isArray(content)) continue;
       for (const b of content) {
-        if (b.type === "tool_use" && !seen.has(b.id)) { seen.add(b.id); calls.push(b); }
+        if (b.type === "tool_use" && !seen.has(b.id)) { seen.add(b.id); calls.push({ ...b, cwd: row.cwd }); }
         if (b.type === "tool_result") {
           const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.text || "").join("\n");
           results.set(b.tool_use_id, { error: !!b.is_error, text });
@@ -131,7 +132,7 @@
         if (denied) continue;
         for (const check of findChecks(input.command)) {
           const [status, why] = outcome(check, result, input.run_in_background);
-          events.push({ type: "check", kind: check.kind, ran: check.text.replace(/\s*\d?>&?\s*\S+/g, "").trim(), command: check.masked ? input.command.trim() : check.text, status, why });
+          events.push({ type: "check", kind: check.kind, ran: (c.cwd || "") + ": " + check.where.replace(/\s*\d?>&?\s*\S+/g, "").trim(), command: check.masked ? input.command.trim() : check.text, status, why });
         }
         for (const p of splitCommand(input.command)) {
           const t = p.text.replace(/"[^"]*"|'[^']*'/g, "''");

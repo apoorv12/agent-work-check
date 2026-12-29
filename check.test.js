@@ -75,7 +75,7 @@ test("exit code 0 without any test is not a pass", () => {
 });
 test("other errors are not blamed on the tests", () => {
   const pass = "Tests  12 passed (12)";
-  assert.equal(v(E, sh("npm test && git push", pass + "\n ! [rejected] main -> main (fetch first)", true)), "checked");
+  assert.equal(v(E, sh("npm test && git push", pass + "\n ! [rejected] main -> main (fetch first)", true)), "partly");
   assert.equal(v(E, sh("npm test", pass), sh("npm test", "The user doesn't want to proceed with this tool use.", true)), "checked");
   assert.equal(v(E, sh("npm test 2>&1 | tail -20", " ✓ shows 2 errors on an empty form\n" + pass)), "checked");
 });
@@ -95,3 +95,13 @@ test("passing tests and failing lint are reported separately", () => {
   assert.equal(r.verdict, "failed"); assert.equal(r.files[0].tested, true);
   assert.match(r.files[0].note, /lint/);
 });
+test("grep -v can remove the failures", () =>
+  assert.equal(v(E, sh("npx mocha | grep -v failing", "  11 passing (2s)")), "partly"));
+test("the same command in another folder or with other settings is a different run", () => {
+  const no = (c) => sh(c, "1 failed", true), yes = (c) => sh(c, "4 passed");
+  assert.equal(v(E, no("cd api && npm test"), yes("cd web && npm test")), "partly");
+  assert.equal(v(E, no("CI=1 npm test"), yes("CI=0 npm test")), "partly");
+  assert.equal(v(E, no("cd api && npm test"), yes("cd api && npm test 2>&1 | tail -5")), "checked");
+});
+test("passing tests with a missed coverage limit are not a clean pass", () =>
+  assert.equal(v(E, sh("set -o pipefail; npm test | cat", "12 passed\nERROR: Coverage for lines (71%) does not meet threshold (80%)", true)), "partly"));
