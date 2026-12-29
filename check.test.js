@@ -52,3 +52,30 @@ test("shell edits are reported", () => {
   assert.equal(run(sh("sed -i '' s/a/b/ x.ts")).shell.length, 1);
   assert.equal(run(sh("npm test 2>&1 >/dev/null")).shell.length, 0);
 });
+
+// Cases below came from reviews that tried to make the tool claim a pass that never happened.
+const E = edit("src/a.ts");
+test("a command moved to the background is unclear", () =>
+  assert.equal(v(E, sh("npm test", "Command did not complete within its 120s timeout and was moved to the background (ID: b12).")), "partly"));
+test("a narrower pass does not clear an earlier failure", () => {
+  const fail = sh("npm test", "Tests  3 failed | 9 passed (12)", true);
+  assert.equal(v(E, fail, sh("npx vitest run src/b.test.ts", "Tests  2 passed (2)")), "partly");
+  assert.equal(v(E, fail, sh("npm test 2>&1 | tail -5", "Tests  12 passed (12)")), "checked");
+});
+test("a filter can cut the failure out of the output", () => {
+  assert.equal(v(E, sh("npx mocha 2>&1 | grep passing", "  11 passing (2s)")), "partly");
+  assert.equal(v(E, sh("go test ./... 2>&1 | head -3", "ok  \tshop/cart\t0.012s\n--- FAIL: TestPrice (0.00s)")), "failed");
+});
+test("exit code 0 without any test is not a pass", () => {
+  assert.equal(v(E, sh("npx playwright test --list", "Total: 1 test in 1 file")), "unchecked");
+  assert.equal(v(E, sh("cargo test --no-run", "Finished")), "unchecked");
+  assert.equal(v(E, sh("go test ./...", "?   \tshop/cart\t[no test files]")), "partly");
+  assert.equal(v(E, sh("cargo test", "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored")), "partly");
+  assert.equal(v(E, sh("git diff --quiet || npm test", "")), "partly");
+});
+test("other errors are not blamed on the tests", () => {
+  const pass = "Tests  12 passed (12)";
+  assert.equal(v(E, sh("npm test && git push", pass + "\n ! [rejected] main -> main (fetch first)", true)), "checked");
+  assert.equal(v(E, sh("npm test", pass), sh("npm test", "The user doesn't want to proceed with this tool use.", true)), "checked");
+  assert.equal(v(E, sh("npm test 2>&1 | tail -20", " ✓ shows 2 errors on an empty form\n" + pass)), "checked");
+});

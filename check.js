@@ -59,26 +59,33 @@
     parts.forEach((p, i) => {
       const text = bare(p.text);
       const kind = KINDS.find(([, re]) => re.test(text));
-      if (!kind || /\s(?:--version|--help|--listTests|--collect-only)(?:\s|$)/.test(text)) return;
+      if (!kind || /\bvitest list\b/.test(text) || /\s(?:--version|--help|--listTests|--collect-only|--co|--list|--no-run)(?:\s|$)/.test(text)) return;
       const rest = parts.slice(i).map((q) => q.next).filter(Boolean);
       const masked = rest.some((op) => !(op === "&&" || (op === "|" && pipefail) || ((op === ";" || op === "\n") && errexit)));
-      found.push({ kind: kind[0], text, masked });
+      let j = i; const pipe = [];
+      while (parts[j].next === "|" && parts[j + 1]) pipe.push(parts[++j].text);
+      const cut = pipe.some((t) => /^(?:head|awk|sed)\b/.test(t) || (/^(?:e?grep|rg)\b/.test(t) && !/fail/i.test(t)));
+      const skippable = i > 0 && parts[i - 1].next === "||";
+      found.push({ kind: kind[0], text, masked: masked || skippable, cut, followed: i < parts.length - 1 });
     });
     return found;
   }
 
-  const FAILED = /\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*FAIL(?:ED)?\b|^(?:#|ℹ) fail [1-9]|error TS\d+|test result: FAILED|failures=[1-9]/m;
-  const PASSED = /\b[1-9]\d* (?:passed|passing)\b|^(?:#|ℹ) pass [1-9]|^OK\b|test result: ok|^ok\s+\S+\s+[\d.(]|\bFound 0 errors\b/m;
+  const FAILED = /\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*(?:--- )?FAIL(?:ED)?\b|^(?:#|ℹ) fail [1-9]|error TS\d+|test result: FAILED|failures=[1-9]/m;
+  const PASSED = /\b[1-9]\d* (?:passed|passing)\b|^(?:#|ℹ) pass [1-9]|^OK\b|test result: ok\. [1-9]|^ok\s+\S+\s+[\d.(]|\bFound 0 errors\b/m;
   const NOTHING_RAN = /no tests ran|no tests? (?:files? )?found|\bran 0 tests\b|collected 0 items|^(?:#|ℹ) tests 0\b/im;
 
   function outcome(check, result, background) {
-    if (background) return ["unclear", "It ran in the background, so this file doesn't show how it ended."];
+    if (background || (result && /^Command (?:running in background|did not complete within .* moved to the background|was (?:moved to the background|manually backgrounded))/m.test(result.text))) return ["unclear", "It ran in the background, so this file doesn't show how it ended."];
     if (!result) return ["unclear", "The session has no result for this command."];
+    const clean = result.text.replace(/^\s*(?:✓|✔|√|ok \d+ ).*$/gm, "");
     if (NOTHING_RAN.test(result.text)) return ["unclear", "The command ran, but it found no tests."];
+    if (!result.error && /\[no test files\]|^running 0 tests/m.test(result.text) && !PASSED.test(result.text)) return ["unclear", "The command ran, but it found no tests."];
+    if (result.error && check.followed && !check.cut && PASSED.test(result.text) && !FAILED.test(clean)) return ["passed", "The tests passed; a later part of the command failed."];
     if (result.error) return ["failed", "The command failed."];
     if (!check.masked) return ["passed", "The command succeeded."];
-    if (FAILED.test(result.text)) return ["failed", "The command reported success, but its output shows failures."];
-    if (PASSED.test(result.text)) return ["passed", "The exit code was hidden, but the output shows a pass."];
+    if (FAILED.test(clean)) return ["failed", "The command reported success, but its output shows failures."];
+    if (!check.cut && PASSED.test(result.text)) return ["passed", "The exit code was hidden, but the output shows a pass."];
     return ["unclear", "The way the command was written hides whether it failed."];
   }
 
@@ -115,9 +122,11 @@
         // An edit that was refused or failed changed nothing.
         if (path && result && !result.error) events.push({ type: "edit", path: short(path), code: !NOT_CODE.test(path) });
       } else if (c.name === "Bash" && typeof input.command === "string") {
+        const denied = result && result.error && /^(?:The user doesn't want to proceed|Permission for this (?:action|command)|PreToolUse:\S+ hook error|<tool_use_error>)/.test(result.text);
+        if (denied) continue;
         for (const check of findChecks(input.command)) {
           const [status, why] = outcome(check, result, input.run_in_background);
-          events.push({ type: "check", kind: check.kind, command: check.masked ? input.command.trim() : check.text, status, why });
+          events.push({ type: "check", kind: check.kind, ran: check.text.replace(/\s*\d?>&?\s*\S+/g, "").trim(), command: check.masked ? input.command.trim() : check.text, status, why });
         }
         for (const p of splitCommand(input.command)) {
           const t = p.text.replace(/"[^"]*"|'[^']*'/g, "''");
@@ -136,6 +145,9 @@
       const test = newest("test"), others = ["type check", "lint", "build"].map(newest).filter(Boolean);
       const broken = [test, ...others].find((e) => e && e.status === "failed");
       if (broken) return { ...f, state: "failed", note: `The last ${broken.kind} after this change failed.` };
+      // A failed run is only cleared by the same command passing later, not by a narrower one.
+      const open = after.some((e, i) => e.kind === "test" && e.status === "failed" && !after.slice(i + 1).some((l) => l.status === "passed" && l.ran === e.ran));
+      if (open && test.status === "passed") return { ...f, state: "partly", note: "A test run failed after the last change, and only a different test command passed since." };
       if (test && test.status === "passed") return { ...f, state: "checked", note: "Tests passed after the last change." };
       if (test) return { ...f, state: "partly", note: "Tests ran after the last change, but the result is unclear." };
       const ok = others.filter((e) => e.status === "passed").map((e) => e.kind);
