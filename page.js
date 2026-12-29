@@ -24,9 +24,9 @@ function show(text, name) {
   out.replaceChildren(el("p", "source", name), el("h2", cls, title));
   if (r.verdict === "invalid") return out.append(el("p", "summary", "Choose a .jsonl file from ~/.claude/projects/."));
 
-  const code = r.files.filter((f) => f.code), ok = code.filter((f) => f.state === "checked").length;
+  const code = r.files.filter((f) => f.code), ok = code.filter((f) => f.tested).length;
   out.append(el("p", "summary", code.length
-    ? `Tests passed after the last change to ${ok} of ${code.length} code ${code.length === 1 ? "file" : "files"}.`
+    ? `Tests passed after the last change to ${ok} of ${code.length} code ${code.length === 1 ? "file" : "files"}.${r.verdict === "failed" && ok ? " Another check failed after that." : ""}`
     : "The agent’s edit tools didn’t change any code files in this session."));
 
   if (r.files.length) {

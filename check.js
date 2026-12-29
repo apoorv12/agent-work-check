@@ -66,26 +66,31 @@
       while (parts[j].next === "|" && parts[j + 1]) pipe.push(parts[++j].text);
       const cut = pipe.some((t) => /^(?:head|awk|sed)\b/.test(t) || (/^(?:e?grep|rg)\b/.test(t) && !/fail/i.test(t)));
       const skippable = i > 0 && parts[i - 1].next === "||";
-      found.push({ kind: kind[0], text, masked: masked || skippable, cut, followed: i < parts.length - 1 });
+      found.push({ kind: kind[0], text, masked: masked || skippable, cut, preceded: i > 0, followed: i < parts.length - 1 });
     });
     return found;
   }
 
   const FAILED = /\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*(?:--- )?FAIL(?:ED)?\b|^(?:#|ℹ) fail [1-9]|error TS\d+|test result: FAILED|failures=[1-9]/m;
   const PASSED = /\b[1-9]\d* (?:passed|passing)\b|^(?:#|ℹ) pass [1-9]|^OK\b|test result: ok\. [1-9]|^ok\s+\S+\s+[\d.(]|\bFound 0 errors\b/m;
+  const FAIL_SUMMARY = /^\s*Tests:?\s.*\b[1-9]\d* failed|^(?:=+ )?.*\b[1-9]\d* failed\b.*\bin [\d.]+m?s|^\s*[1-9]\d* failing\b|^(?:#|ℹ) fail [1-9]|test result: FAILED|^\s*--- FAIL/m;
+  const EMPTY = /\[no test files\]|^running 0 tests|^(?:#|ℹ) pass 0\b/m;
   const NOTHING_RAN = /no tests ran|no tests? (?:files? )?found|\bran 0 tests\b|collected 0 items|^(?:#|ℹ) tests 0\b/im;
 
   function outcome(check, result, background) {
     if (background || (result && /^Command (?:running in background|did not complete within .* moved to the background|was (?:moved to the background|manually backgrounded))/m.test(result.text))) return ["unclear", "It ran in the background, so this file doesn't show how it ended."];
     if (!result) return ["unclear", "The session has no result for this command."];
-    const clean = result.text.replace(/^\s*(?:✓|✔|√|ok \d+ ).*$/gm, "");
-    if (NOTHING_RAN.test(result.text)) return ["unclear", "The command ran, but it found no tests."];
-    if (!result.error && /\[no test files\]|^running 0 tests/m.test(result.text) && !PASSED.test(result.text)) return ["unclear", "The command ran, but it found no tests."];
-    if (result.error && check.followed && !check.cut && PASSED.test(result.text) && !FAILED.test(clean)) return ["passed", "The tests passed; a later part of the command failed."];
-    if (result.error) return ["failed", "The command failed."];
-    if (!check.masked) return ["passed", "The command succeeded."];
-    if (FAILED.test(clean)) return ["failed", "The command reported success, but its output shows failures."];
-    if (!check.cut && PASSED.test(result.text)) return ["passed", "The exit code was hidden, but the output shows a pass."];
+    const text = result.text, clean = text.replace(/^\s*(?:✓|✔|√|ok \d+ ).*$/gm, ""); // a passing test may be named "shows 2 errors"
+    const passed = PASSED.test(text) && !check.cut;
+    if (check.kind === "test" && (NOTHING_RAN.test(text) || (EMPTY.test(text) && !PASSED.test(text)))) return ["unclear", "The command ran, but it found no tests."];
+    // Some npm scripts swallow failures, so a failure summary outranks a clean exit.
+    if (FAIL_SUMMARY.test(clean)) return ["failed", result.error ? "The command failed." : "The command reported success, but its output shows failures."];
+    if (result.error && check.followed && passed) return ["passed", "The tests passed; a later part of the command failed."];
+    if (!check.masked && !result.error) return ["passed", "The command succeeded."];
+    if (!check.masked && !check.preceded && !check.followed) return ["failed", "The command failed."];
+    if (FAILED.test(clean)) return ["failed", result.error ? "The command failed." : "The command reported success, but its output shows failures."];
+    if (result.error && !check.masked) return ["unclear", "Part of this command failed, but the output doesn't show which part."];
+    if (passed) return ["passed", "The exit code was hidden, but the output shows a pass."];
     return ["unclear", "The way the command was written hides whether it failed."];
   }
 
@@ -142,13 +147,13 @@
       const after = events.slice(f.at + 1).filter((e) => e.type === "check");
       // Only the newest run of each kind matters: a pass followed by a failure is a failure.
       const newest = (k) => after.filter((e) => e.kind === k).pop();
-      const test = newest("test"), others = ["type check", "lint", "build"].map(newest).filter(Boolean);
+      const test = newest("test"), tested = !!test && test.status === "passed", others = ["type check", "lint", "build"].map(newest).filter(Boolean);
       const broken = [test, ...others].find((e) => e && e.status === "failed");
-      if (broken) return { ...f, state: "failed", note: `The last ${broken.kind} after this change failed.` };
+      if (broken) return { ...f, tested, state: "failed", note: `The last ${broken.kind} after this change failed.` };
       // A failed run is only cleared by the same command passing later, not by a narrower one.
       const open = after.some((e, i) => e.kind === "test" && e.status === "failed" && !after.slice(i + 1).some((l) => l.status === "passed" && l.ran === e.ran));
       if (open && test.status === "passed") return { ...f, state: "partly", note: "A test run failed after the last change, and only a different test command passed since." };
-      if (test && test.status === "passed") return { ...f, state: "checked", note: "Tests passed after the last change." };
+      if (test && test.status === "passed") return { ...f, tested, state: "checked", note: "Tests passed after the last change." };
       if (test) return { ...f, state: "partly", note: "Tests ran after the last change, but the result is unclear." };
       const ok = others.filter((e) => e.status === "passed").map((e) => e.kind);
       if (ok.length) return { ...f, state: "partly", note: `Only ${ok.join(" and ")} passed after the last change. No tests ran.` };

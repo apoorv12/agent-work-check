@@ -79,3 +79,19 @@ test("other errors are not blamed on the tests", () => {
   assert.equal(v(E, sh("npm test", pass), sh("npm test", "The user doesn't want to proceed with this tool use.", true)), "checked");
   assert.equal(v(E, sh("npm test 2>&1 | tail -20", " ✓ shows 2 errors on an empty form\n" + pass)), "checked");
 });
+test("a failure summary outranks a clean exit", () =>
+  assert.equal(v(E, sh("npm test", "# tests 2\n# pass 1\n# fail 1")), "failed"));
+test("a filter's own exit code is not the test result", () => {
+  assert.equal(v(E, sh("node --test x.cjs | grep '^# pass'", "# pass 1")), "partly");
+  assert.equal(v(E, sh("node --test x.cjs | grep 'not ok'", "", true)), "partly");
+});
+test("a test that never started is unclear", () => {
+  assert.equal(v(E, sh("test -f package.json || npm test", "")), "partly");
+  assert.equal(v(E, sh("cd missing && npm test", "cd: missing: No such file or directory", true)), "partly");
+  assert.equal(v(E, sh("node --test", "# pass 0\n# skipped 1")), "partly");
+});
+test("passing tests and failing lint are reported separately", () => {
+  const r = run(E, sh("npm test", "12 passed"), sh("npm run lint", "1 error", true));
+  assert.equal(r.verdict, "failed"); assert.equal(r.files[0].tested, true);
+  assert.match(r.files[0].note, /lint/);
+});

@@ -14,4 +14,4 @@ Run the tests with `node --test`. Rebuild the made-up examples with `node sample
 
 - A passing test run after a change doesn't prove that the tests cover that change.
 - Subagent work in separate session files isn't read.
-- Files changed by shell commands are listed for review, not counted.
+- Shell commands that may have changed files are listed for review, not counted.
