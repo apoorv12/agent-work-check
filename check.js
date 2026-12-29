@@ -117,7 +117,7 @@
       } else if (c.name === "Bash" && typeof input.command === "string") {
         for (const check of findChecks(input.command)) {
           const [status, why] = outcome(check, result, input.run_in_background);
-          events.push({ type: "check", kind: check.kind, command: check.text, status, why });
+          events.push({ type: "check", kind: check.kind, command: check.masked ? input.command.trim() : check.text, status, why });
         }
         for (const p of splitCommand(input.command)) {
           const t = p.text.replace(/"[^"]*"|'[^']*'/g, "''");

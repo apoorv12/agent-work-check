@@ -39,10 +39,10 @@ function show(text, name) {
     const items = r.events.map((e, i) => {
       if (e.type === "edit") return row("soft", "Changed", e.path, "", i > pass && e.code ? "stale" : "");
       const c = { passed: "good", failed: "bad", unclear: "warn" }[e.status];
-      return row(c, `${e.kind[0].toUpperCase() + e.kind.slice(1)} ${e.status}`, e.command, e.status === "passed" && !e.why.includes("hidden") ? "" : e.why);
+      return row(c, `${e.kind[0].toUpperCase() + e.kind.slice(1)} ${e.status}`, e.command.length > 160 ? e.command.slice(0, 160) + "…" : e.command, e.status === "passed" && !e.why.includes("hidden") ? "" : e.why);
     });
     out.append(el("h3", "", "What happened, in order"));
-    if (r.events.some((e, i) => e.type === "edit" && e.code && i > pass)) out.append(el("p", "caption", "Highlighted changes came after the last passing test."));
+    if (r.events.some((e, i) => e.type === "edit" && e.code && i > pass)) out.append(el("p", "caption", pass < 0 ? "No test passed in this session, so every code change is highlighted." : "Highlighted changes came after the last passing test."));
     out.append(el("ol", "rows", ...items));
   }
   if (r.shell.length) out.append(el("h3", "", "Shell commands that may have changed files"),
