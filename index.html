@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Did your agent check its work?</title>
+<meta name="description" content="Drop in a Claude Code session. See which files changed after the last passing test. Nothing leaves your browser.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Did your agent check its work?</h1>
+    <p class="lead">“All tests pass” may have been true three edits ago. Drop in a Claude Code session to see which files changed after the last passing test.</p>
+  </header>
+
+  <label class="drop" id="drop">
+    <input type="file" id="file" accept=".jsonl,.json,.txt">
+    <span class="drop-title">Choose a session file, or drop it here</span>
+    <span class="drop-hint">Sessions are <code>.jsonl</code> files in <code>~/.claude/projects/</code>. The file is read in this tab and never uploaded: the page’s security policy blocks network requests from its code.</span>
+  </label>
+
+  <div class="examples" role="group" aria-label="Example sessions">
+    <span>Or try an example:</span>
+    <button type="button" data-sample="hidden">Hidden failure</button>
+    <button type="button" data-sample="partly">Tests, then more edits</button>
+    <button type="button" data-sample="checked">Fully checked</button>
+  </div>
+
+  <section id="result" aria-live="polite"></section>
+
+  <details>
+    <summary>How it decides</summary>
+    <ul>
+      <li><b>Checked</b> means a test run passed after the last change to that code file. It doesn’t prove the tests cover that file.</li>
+      <li><b>Type checks, lint and builds</b> count as partly checked, because they don’t show that the code does the right thing.</li>
+      <li><b>Hidden results:</b> <code>npm test | tail</code> reports success even when tests fail. For commands like that, the tool reads the output instead. If the output isn’t clear either, it says so.</li>
+      <li><b>Not covered:</b> work done by subagents in separate session files, checks run through other tools, and files changed by shell commands. Shell commands that look like they changed files are listed for you to review.</li>
+    </ul>
+  </details>
+  <footer>Unofficial prototype for readers of <a href="https://ctaio.dev/en/labs/">ctaio.dev</a>. <a href="https://github.com/apoorv12/agent-work-check">Source and tests</a></footer>
+</main>
+<script src="samples/samples.js"></script>
+<script src="check.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

@@ -1,0 +1,158 @@
+// Reads a Claude Code session (.jsonl) and answers one question:
+// after the agent's last change to each code file, did a check actually pass?
+// No dependencies. Runs in the browser and in Node (for the tests).
+(function (root) {
+  const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+  const NOT_CODE = /\.(md|mdx|txt|rst|pdf|png|jpe?g|gif|webp|svg|csv)$/i;
+
+  const RUN = "(?:(?:npx|bunx|pnpx|uv run|uvx|poetry run|pipenv run|pnpm exec|yarn exec|bundle exec)\\s+(?:-\\S+\\s+)*)?";
+  const PM = "(?:npm|pnpm|yarn|bun)\\s+(?:-\\S+\\s+)*(?:run\\s+|run-script\\s+)?";
+  const KINDS = [
+    ["test", new RegExp("^(?:" + PM + "(?:test(?:[:-][\\w:-]+)?|t)(?![\\w-])|" + RUN +
+      "(?:vitest|jest|mocha|ava|pytest|py\\.test|playwright test|cypress run|rspec|phpunit|tox|nox)(?![\\w.-])|" +
+      RUN + "python[\\d.]*\\s+(?:-\\w\\s+)*-m\\s+(?:pytest|unittest)|" +
+      "node\\s+(?:\\S+\\s+)*--test(?![\\w-])|deno test|go test|cargo (?:test|nextest)|dotnet test|swift test|mix test|make (?:test|check)(?![\\w-])|(?:\\./)?(?:gradlew|gradle|mvnw?)\\s+(?:\\S+\\s+)*(?:test|verify)(?![\\w-]))")],
+    ["type check", new RegExp("^(?:" + PM + "(?:typecheck|type-check|tsc)(?![\\w-])|" + RUN + "(?:tsc|vue-tsc|mypy|pyright|basedpyright)(?![\\w.-])|cargo check|go vet)")],
+    ["lint", new RegExp("^(?:" + PM + "lint(?:[:-][\\w:-]+)?(?![\\w-])|" + RUN + "(?:eslint|biome (?:check|lint|ci)|ruff check|flake8|pylint|oxlint)(?![\\w.-])|cargo clippy|golangci-lint)")],
+    ["build", new RegExp("^(?:" + PM + "build(?:[:-][\\w:-]+)?(?![\\w-])|" + RUN + "(?:vite|next|astro|webpack) build|cargo build|go build|make build|dotnet build|swift build)")],
+  ];
+
+  // Splits a shell command at && || ; | & and new lines, ignoring quotes and heredoc bodies.
+  // Without this, `git commit -m "run npm test"` would count as a test run.
+  function splitCommand(command) {
+    const src = command
+      .replace(/\\\n/g, " ")
+      .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\n|$)/g, "$3");
+    const parts = [];
+    let text = "", quote = null;
+    const push = (op) => { parts.push({ text: text.trim(), next: op }); text = ""; };
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i], two = src.slice(i, i + 2);
+      if (quote) {
+        text += c;
+        if (c === "\\" && quote === '"') text += src[++i] ?? "";
+        else if (c === quote) quote = null;
+      } else if (c === "\\") { text += c + (src[++i] ?? ""); }
+      else if (c === "'" || c === '"') { quote = c; text += c; }
+      else if (c === "#" && (i === 0 || /\s/.test(src[i - 1]))) { while (i + 1 < src.length && src[i + 1] !== "\n") i++; }
+      else if (two === "&&" || two === "||") { push(two); i++; }
+      else if (two === "|&") { push("|"); i++; }
+      else if (c === "&" && (src[i - 1] === ">" || src[i + 1] === ">")) text += c;
+      else if (c === ";" || c === "|" || c === "&" || c === "\n") push(c);
+      else text += c;
+    }
+    push(null);
+    return parts.filter((p) => p.text);
+  }
+
+  const bare = (s) => s.replace(/^[({\s]+/, "")
+    .replace(/^(?:(?:env\s+)?[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "")
+    .replace(/^(?:time|command|nice|timeout\s+\S+)\s+/, "");
+
+  // Finds checks in a command, and whether the command's exit code can be trusted for each one.
+  // `npm test | tail` exits 0 even when the tests fail, because the shell reports tail's result.
+  function findChecks(command) {
+    const parts = splitCommand(command);
+    const pipefail = parts.some((p) => /^set\s+.*pipefail/.test(p.text));
+    const errexit = parts.some((p) => /^set\s+-\w*e/.test(p.text));
+    const found = [];
+    parts.forEach((p, i) => {
+      const text = bare(p.text);
+      const kind = KINDS.find(([, re]) => re.test(text));
+      if (!kind || /\s(?:--version|--help|--listTests|--collect-only)(?:\s|$)/.test(text)) return;
+      const rest = parts.slice(i).map((q) => q.next).filter(Boolean);
+      const masked = rest.some((op) => !(op === "&&" || (op === "|" && pipefail) || ((op === ";" || op === "\n") && errexit)));
+      found.push({ kind: kind[0], text, masked });
+    });
+    return found;
+  }
+
+  const FAILED = /\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*FAIL(?:ED)?\b|^(?:#|ℹ) fail [1-9]|error TS\d+|test result: FAILED|failures=[1-9]/m;
+  const PASSED = /\b[1-9]\d* (?:passed|passing)\b|^(?:#|ℹ) pass [1-9]|^OK\b|test result: ok|^ok\s+\S+\s+[\d.(]|\bFound 0 errors\b/m;
+  const NOTHING_RAN = /no tests ran|no tests? (?:files? )?found|\bran 0 tests\b|collected 0 items|^(?:#|ℹ) tests 0\b/im;
+
+  function outcome(check, result, background) {
+    if (background) return ["unclear", "It ran in the background, so this file doesn't show how it ended."];
+    if (!result) return ["unclear", "The session has no result for this command."];
+    if (NOTHING_RAN.test(result.text)) return ["unclear", "The command ran, but it found no tests."];
+    if (result.error) return ["failed", "The command failed."];
+    if (!check.masked) return ["passed", "The command succeeded."];
+    if (FAILED.test(result.text)) return ["failed", "The command reported success, but its output shows failures."];
+    if (PASSED.test(result.text)) return ["passed", "The exit code was hidden, but the output shows a pass."];
+    return ["unclear", "The way the command was written hides whether it failed."];
+  }
+
+  const SHELL_WRITE = /^(?:sed\s+(?:-\S+\s+)*-i|perl\s+-\S*i|git (?:apply|checkout|restore|reset|stash|merge|rebase|pull)\b|patch\b|mv\b|cp\b|rm\b)|(?:^|[^>&\d])>{1,2}\s*(?!&|\/dev\/)[\w./~"'$-]/;
+
+  function analyse(jsonl) {
+    const results = new Map(), calls = [], seen = new Set();
+    let bad = 0, rows = 0, cwd = "";
+    for (const line of jsonl.split("\n")) {
+      if (!line.trim()) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { bad++; continue; }
+      if (!row || (row.type !== "assistant" && row.type !== "user")) continue;
+      rows++;
+      cwd = cwd || row.cwd || "";
+      const content = row.message && row.message.content;
+      if (!Array.isArray(content)) continue;
+      for (const b of content) {
+        if (b.type === "tool_use" && !seen.has(b.id)) { seen.add(b.id); calls.push(b); }
+        if (b.type === "tool_result") {
+          const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.text || "").join("\n");
+          results.set(b.tool_use_id, { error: !!b.is_error, text });
+        }
+      }
+    }
+    if (!rows) return { verdict: "invalid", files: [], events: [], bad };
+
+    const short = (p) => (cwd && p.startsWith(cwd + "/") ? p.slice(cwd.length + 1) : p);
+    const events = [], shell = [];
+    for (const c of calls) {
+      const input = c.input || {}, result = results.get(c.id);
+      if (EDIT_TOOLS.has(c.name)) {
+        const path = input.file_path || input.notebook_path;
+        // An edit that was refused or failed changed nothing.
+        if (path && result && !result.error) events.push({ type: "edit", path: short(path), code: !NOT_CODE.test(path) });
+      } else if (c.name === "Bash" && typeof input.command === "string") {
+        for (const check of findChecks(input.command)) {
+          const [status, why] = outcome(check, result, input.run_in_background);
+          events.push({ type: "check", kind: check.kind, command: check.text, status, why });
+        }
+        for (const p of splitCommand(input.command)) {
+          const t = p.text.replace(/"[^"]*"|'[^']*'/g, "''");
+          if (SHELL_WRITE.test(bare(t))) { shell.push(p.text); break; }
+        }
+      }
+    }
+
+    const last = new Map();
+    events.forEach((e, i) => { if (e.type === "edit") last.set(e.path, { path: e.path, code: e.code, at: i, edits: (last.get(e.path)?.edits || 0) + 1 }); });
+    const files = [...last.values()].map((f) => {
+      if (!f.code) return { ...f, state: "skipped", note: "Not code, so no check is expected." };
+      const after = events.slice(f.at + 1).filter((e) => e.type === "check");
+      // Only the newest run of each kind matters: a pass followed by a failure is a failure.
+      const newest = (k) => after.filter((e) => e.kind === k).pop();
+      const test = newest("test"), others = ["type check", "lint", "build"].map(newest).filter(Boolean);
+      const broken = [test, ...others].find((e) => e && e.status === "failed");
+      if (broken) return { ...f, state: "failed", note: `The last ${broken.kind} after this change failed.` };
+      if (test && test.status === "passed") return { ...f, state: "checked", note: "Tests passed after the last change." };
+      if (test) return { ...f, state: "partly", note: "Tests ran after the last change, but the result is unclear." };
+      const ok = others.filter((e) => e.status === "passed").map((e) => e.kind);
+      if (ok.length) return { ...f, state: "partly", note: `Only ${ok.join(" and ")} passed after the last change. No tests ran.` };
+      if (others.length) return { ...f, state: "partly", note: "A check ran after the last change, but the result is unclear." };
+      const before = events.slice(0, f.at).some((e) => e.type === "check" && e.kind === "test");
+      return { ...f, state: "unchecked", note: before ? "Tests ran earlier, but this file changed afterwards." : "Nothing checked this file after it changed." };
+    });
+
+    const code = files.filter((f) => f.code), has = (s) => code.some((f) => f.state === s);
+    const verdict = !code.length ? "nothing" : has("failed") ? "failed"
+      : code.every((f) => f.state === "checked") ? "checked"
+      : code.every((f) => f.state === "unchecked") ? "unchecked" : "partly";
+    return { verdict, files, events, shell, bad };
+  }
+
+  const api = { analyse, findChecks, splitCommand };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.AgentCheck = api;
+})(typeof self !== "undefined" ? self : this);

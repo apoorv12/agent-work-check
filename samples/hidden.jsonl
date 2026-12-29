@@ -1,0 +1,8 @@
+{"type":"assistant","cwd":"/work/shop","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_example_13","name":"Edit","input":{"file_path":"/work/shop/src/refund.ts","old_string":"a","new_string":"b"}}]}}
+{"type":"user","cwd":"/work/shop","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_example_13","content":"ok","is_error":false}]}}
+{"type":"assistant","cwd":"/work/shop","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_example_14","name":"Edit","input":{"file_path":"/work/shop/src/orders.ts","old_string":"a","new_string":"b"}}]}}
+{"type":"user","cwd":"/work/shop","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_example_14","content":"ok","is_error":false}]}}
+{"type":"assistant","cwd":"/work/shop","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_example_15","name":"Bash","input":{"command":"npm test 2>&1 | tail -4"}}]}}
+{"type":"user","cwd":"/work/shop","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_example_15","content":"Tests  3 failed | 9 passed (12)\nDuration  1.42s","is_error":false}]}}
+{"type":"assistant","cwd":"/work/shop","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_example_16","name":"Edit","input":{"file_path":"/work/shop/CHANGELOG.md","old_string":"a","new_string":"b"}}]}}
+{"type":"user","cwd":"/work/shop","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_example_16","content":"ok","is_error":false}]}}
